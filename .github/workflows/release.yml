@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+          rustup target add "$TARGET"
+      - name: Resolve and check version
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "feishu-wol"))')
+          tag="v$version"
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" != "$tag" ]]; then
+            echo "Tag $REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Install musl compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo 'TARGET_CC=musl-gcc' >> "$GITHUB_ENV"
+          linker_target=$(printf '%s' "$TARGET" | tr '[:lower:]-' '[:upper:]_')
+          echo "CARGO_TARGET_${linker_target}_LINKER=musl-gcc" >> "$GITHUB_ENV"
+      - name: Check and test
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --target "$TARGET" -- -D warnings
+          cargo test --locked --all-targets --target "$TARGET"
+          cargo test --locked --no-default-features --all-targets --target "$TARGET"
+      - name: Build release binaries
+        run: |
+          cargo build --locked --release --bins --target "$TARGET"
+          "target/$TARGET/release/feishu-wol" --version
+          "target/$TARGET/release/wol" --version
+      - name: Package
+        run: sh scripts/package-release.sh "$RELEASE_TAG" "$TARGET"
+      - name: Test extracted package installation
+        run: python3 scripts/test-distribution.py "dist/feishu-wol-$RELEASE_TAG-$TARGET.tar.gz"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Create checksums and publish complete release
+        working-directory: dist
+        shell: bash
+        run: |
+          shopt -s nullglob
+          archives=(*.tar.gz)
+          [[ ${#archives[@]} == 3 ]] || { echo 'Expected three platform archives' >&2; exit 1; }
+          sha256sum "${archives[@]}" > SHA256SUMS
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json; then
+            python3 -c 'import json; assert json.load(open("release-state.json"))["isDraft"], "Release is already published"'
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" "${archives[@]}" SHA256SUMS --clobber
+          flags=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release edit "$RELEASE_TAG" --draft=false "${flags[@]}"

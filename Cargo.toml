@@ -1,0 +1,33 @@
+[package]
+name = "feishu-wol"
+version = "0.1.1"
+edition = "2021"
+default-run = "feishu-wol"
+
+[features]
+default = ["feishu"]
+feishu = ["dep:env_logger", "dep:futures-util", "dep:libc", "dep:prost", "dep:rand", "dep:reqwest", "dep:rpassword", "dep:tokio", "dep:tokio-tungstenite", "dep:url"]
+
+[[bin]]
+name = "feishu-wol"
+path = "src/main.rs"
+required-features = ["feishu"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+env_logger = { version = "0.11", optional = true }
+futures-util = { version = "0.3", optional = true }
+libc = { version = "0.2", optional = true }
+log = "0.4"
+prost = { version = "0.13", optional = true }
+rand = { version = "0.8", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+rpassword = { version = "7", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "signal", "net"], optional = true }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"], optional = true }
+url = { version = "2", optional = true }
+
